@@ -1,0 +1,50 @@
+{
+  "_comment": "Maps TEA column names across report years to canonical names used in processed zone.",
+  "district_profile": {
+    "canonical": {
+      "district_id":        ["DISTRICT", "DISTID"],
+      "district_name":      ["DISTNAME", "DISTRICT_NAME"],
+      "county_name":        ["CNTYNAME", "COUNTY_NAME", "COUNTYNAME"],
+      "region_number":      ["REGION", "REGION_NUMBER"],
+      "grad_rate_total":    ["DGRADUATIONRATE", "D_GRADRATE_TOTAL", "DGRAD4YR"],
+      "grad_rate_afam":     ["DGRADUATIONRATE_AFAM", "D_GRADRATE_AFAM", "DGRAD4YR_B"],
+      "grad_rate_hisp":     ["DGRADUATIONRATE_HISP", "D_GRADRATE_HISP", "DGRAD4YR_H"],
+      "grad_rate_white":    ["DGRADUATIONRATE_WHITE", "D_GRADRATE_WHITE", "DGRAD4YR_W"],
+      "grad_rate_econ":     ["DGRADUATIONRATE_ECON", "D_GRADRATE_ECON", "DGRAD4YR_E"],
+      "grad_rate_el":       ["DGRADUATIONRATE_EL", "D_GRADRATE_EL", "DGRAD4YR_L"],
+      "grad_rate_sped":     ["DGRADUATIONRATE_SPED", "D_GRADRATE_SPED", "DGRAD4YR_S"],
+      "cohort_size":        ["DGRADUATIONCOHORT", "D_COHORT_TOTAL", "DCOHORT4YR"]
+    }
+  },
+  "campus_profile": {
+    "canonical": {
+      "campus_id":          ["CAMPUS", "CAMPID"],
+      "campus_name":        ["CAMPNAME", "CAMPUS_NAME"],
+      "district_id":        ["DISTRICT", "DISTID"],
+      "district_name":      ["DISTNAME"],
+      "county_name":        ["CNTYNAME"],
+      "region_number":      ["REGION"],
+      "grad_rate_total":    ["CGRADUATIONRATE", "C_GRADRATE_TOTAL", "CGRAD4YR"],
+      "grad_rate_afam":     ["CGRADUATIONRATE_AFAM", "C_GRADRATE_AFAM"],
+      "grad_rate_hisp":     ["CGRADUATIONRATE_HISP", "C_GRADRATE_HISP"],
+      "grad_rate_white":    ["CGRADUATIONRATE_WHITE", "C_GRADRATE_WHITE"],
+      "grad_rate_econ":     ["CGRADUATIONRATE_ECON", "C_GRADRATE_ECON"],
+      "grad_rate_el":       ["CGRADUATIONRATE_EL", "C_GRADRATE_EL"],
+      "cohort_size":        ["CGRADUATIONCOHORT", "C_COHORT_TOTAL"]
+    }
+  },
+  "cohort_grad_rates": {
+    "canonical": {
+      "district_id":        ["District Number", "DISTRICT", "dist_nbr"],
+      "district_name":      ["District Name", "DISTNAME", "dist_name"],
+      "county_name":        ["County Name", "COUNTY", "county_nm"],
+      "region_number":      ["Region", "REGION", "region_nbr"],
+      "grad_rate_total":    ["4-Year Graduation Rate", "Grad Rate", "grad_rate_4yr"],
+      "grad_rate_afam":     ["African American", "Afr Am Grad Rate"],
+      "grad_rate_hisp":     ["Hispanic", "Hispanic Grad Rate"],
+      "grad_rate_white":    ["White", "White Grad Rate"],
+      "grad_rate_econ":     ["Econ Disadv", "Econ Disadvantaged Grad Rate"],
+      "cohort_size":        ["Cohort Count", "Total Cohort", "cohort_cnt"]
+    }
+  }
+}

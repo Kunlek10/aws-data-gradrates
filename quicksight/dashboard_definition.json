@@ -1,0 +1,68 @@
+{
+  "_comment": "QuickSight dashboard setup instructions. Import via AWS CLI: aws quicksight create-dashboard or use the console.",
+  "datasource": {
+    "name": "tx-grad-rates-athena",
+    "type": "ATHENA",
+    "athena_workgroup": "tx-grad-rates-wg-prod",
+    "database": "tx_graduation_rates_db"
+  },
+  "datasets": [
+    {
+      "name": "statewide_trends",
+      "query": "SELECT year, ROUND(AVG(grad_rate_total),2) AS avg_rate, ROUND(AVG(grad_rate_hisp),2) AS hispanic, ROUND(AVG(grad_rate_afam),2) AS african_american, ROUND(AVG(grad_rate_white),2) AS white, ROUND(AVG(grad_rate_econ),2) AS econ_disadvantaged FROM tx_graduation_rates_db.curated_grad_by_district WHERE grad_rate_total IS NOT NULL GROUP BY year ORDER BY year",
+      "spice_refresh": "WEEKLY"
+    },
+    {
+      "name": "district_comparison",
+      "source_table": "curated_grad_by_district",
+      "spice_refresh": "WEEKLY"
+    },
+    {
+      "name": "demographic_summary",
+      "source_table": "curated_demographic_summary",
+      "spice_refresh": "WEEKLY"
+    },
+    {
+      "name": "yoy_trends",
+      "source_table": "curated_grad_trends",
+      "spice_refresh": "WEEKLY"
+    }
+  ],
+  "dashboards": [
+    {
+      "name": "Texas Graduation Rates Overview",
+      "sheets": [
+        {
+          "name": "Statewide Trends",
+          "visuals": [
+            {"type": "LINE_CHART", "x_axis": "year", "y_axis": "avg_rate", "title": "Statewide 4-Year Graduation Rate 2020-2025"},
+            {"type": "BAR_CHART", "x_axis": "year", "breakdown": "demographic_group", "y_axis": "avg_rate", "title": "Graduation Rate by Demographic Group"},
+            {"type": "KPI", "metric": "avg_rate", "filter": "latest_year", "title": "Current Year State Average"}
+          ]
+        },
+        {
+          "name": "District Explorer",
+          "visuals": [
+            {"type": "TABLE", "columns": ["district_name", "county_name", "region_number", "grad_rate_total", "cohort_size"], "conditional_formatting": {"grad_rate_total": {"low": 70, "high": 90}}, "title": "District Graduation Rates"},
+            {"type": "BAR_CHART", "x_axis": "district_name", "y_axis": "grad_rate_total", "filter": "top_10", "title": "Top 10 Districts by Graduation Rate"},
+            {"type": "BAR_CHART", "x_axis": "district_name", "y_axis": "grad_rate_total", "filter": "bottom_10", "title": "Bottom 10 Districts (min cohort 25)"}
+          ]
+        },
+        {
+          "name": "Demographic Equity",
+          "visuals": [
+            {"type": "GROUPED_BAR_CHART", "x_axis": "year", "breakdown": "demographic_group", "y_axis": "avg_grad_rate", "title": "Graduation Rate Gap by Demographic Group Over Time"},
+            {"type": "SCATTER_PLOT", "x_axis": "grad_rate_white", "y_axis": "grad_rate_hisp", "size": "cohort_size", "title": "White vs. Hispanic Graduation Rate by District"}
+          ]
+        },
+        {
+          "name": "Year-over-Year Change",
+          "visuals": [
+            {"type": "SCATTER_PLOT", "x_axis": "prior_rate", "y_axis": "current_rate", "tooltip": "district_name", "title": "Prior Year vs Current Year Rate (above diagonal = improvement)"},
+            {"type": "BAR_CHART", "x_axis": "district_name", "y_axis": "yoy_change", "color_by_sign": true, "title": "Year-over-Year Graduation Rate Change"}
+          ]
+        }
+      ]
+    }
+  ]
+}

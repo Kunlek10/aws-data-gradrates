@@ -1,0 +1,77 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  id-token: write  # Required for OIDC auth
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to AWS
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Install packaging dependencies
+        run: pip install boto3 requests openpyxl urllib3 pandas
+
+      - name: Bootstrap artifacts bucket
+        run: bash scripts/bootstrap.sh
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Package and upload Lambda functions
+        run: bash scripts/package_lambda.sh
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Upload CloudFormation templates
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          REGION="${AWS_REGION:-us-east-1}"
+          BUCKET="tx-grad-rates-artifacts-${ACCOUNT_ID}-${REGION}"
+          aws s3 sync cfn/ "s3://${BUCKET}/cfn/" --delete
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Deploy all stacks
+        run: bash scripts/deploy.sh
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+          ENVIRONMENT: prod
+          NOTIFICATION_EMAIL: ${{ secrets.NOTIFICATION_EMAIL }}
+
+      - name: Smoke test - invoke extractor (dry run)
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          REGION="${AWS_REGION:-us-east-1}"
+          aws lambda invoke \
+            --function-name "tx-grad-rates-extractor-prod" \
+            --payload '{"year": 2023, "report_types": ["district_profile"], "dry_run": true}' \
+            --cli-binary-format raw-in-base64-out \
+            /tmp/response.json
+          cat /tmp/response.json
+          python -c "
+          import json, sys
+          r = json.load(open('/tmp/response.json'))
+          if r.get('failed'):
+              print('Smoke test: failures detected', r['failed'])
+              sys.exit(1)
+          print('Smoke test passed')
+          "
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}

@@ -1,0 +1,148 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Texas Grad Rates - Glue Database, Crawlers, ETL Jobs
+
+Parameters:
+  DataLakeBucket:
+    Type: String
+  GlueETLRoleArn:
+    Type: String
+  GlueCrawlerRoleArn:
+    Type: String
+  Environment:
+    Type: String
+
+Resources:
+  GlueDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: tx_graduation_rates_db
+        Description: Texas public school graduation rates 2020-2025
+
+  # --- Crawlers ---
+
+  RawZoneCrawler:
+    Type: AWS::Glue::Crawler
+    Properties:
+      Name: !Sub tx-grad-rates-raw-crawler-${Environment}
+      Role: !Ref GlueCrawlerRoleArn
+      DatabaseName: !Ref GlueDatabase
+      Targets:
+        S3Targets:
+          - Path: !Sub s3://${DataLakeBucket}/raw/tea_raw/
+      TablePrefix: raw_
+      SchemaChangePolicy:
+        UpdateBehavior: UPDATE_IN_DATABASE
+        DeleteBehavior: LOG
+      RecrawlPolicy:
+        RecrawlBehavior: CRAWL_NEW_FOLDERS_ONLY
+
+  ProcessedZoneCrawler:
+    Type: AWS::Glue::Crawler
+    Properties:
+      Name: !Sub tx-grad-rates-processed-crawler-${Environment}
+      Role: !Ref GlueCrawlerRoleArn
+      DatabaseName: !Ref GlueDatabase
+      Targets:
+        S3Targets:
+          - Path: !Sub s3://${DataLakeBucket}/processed/tea_cleaned/
+      TablePrefix: processed_
+      SchemaChangePolicy:
+        UpdateBehavior: UPDATE_IN_DATABASE
+        DeleteBehavior: LOG
+
+  CuratedZoneCrawler:
+    Type: AWS::Glue::Crawler
+    Properties:
+      Name: !Sub tx-grad-rates-curated-crawler-${Environment}
+      Role: !Ref GlueCrawlerRoleArn
+      DatabaseName: !Ref GlueDatabase
+      Targets:
+        S3Targets:
+          - Path: !Sub s3://${DataLakeBucket}/curated/tea_analytics/
+      TablePrefix: curated_
+      SchemaChangePolicy:
+        UpdateBehavior: UPDATE_IN_DATABASE
+        DeleteBehavior: LOG
+
+  # --- ETL Jobs ---
+
+  RawToProcessedJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub tx-grad-rates-raw-to-processed-${Environment}
+      Description: Normalize and convert TEA raw CSV/Excel files to Parquet
+      Role: !Ref GlueETLRoleArn
+      Command:
+        Name: glueetl
+        ScriptLocation: !Sub s3://${DataLakeBucket}/glue-scripts/raw_to_processed.py
+        PythonVersion: '3'
+      GlueVersion: '4.0'
+      WorkerType: G.1X
+      NumberOfWorkers: 2
+      Timeout: 60
+      DefaultArguments:
+        '--job-language': python
+        '--job-bookmark-option': job-bookmark-enable
+        '--enable-metrics': ''
+        '--enable-continuous-cloudwatch-log': 'true'
+        '--TempDir': !Sub s3://${DataLakeBucket}/glue-temp/
+        '--DATA_LAKE_BUCKET': !Ref DataLakeBucket
+        '--GLUE_DATABASE': tx_graduation_rates_db
+      Tags:
+        Project: tx-grad-rates
+
+  ProcessedToCuratedJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub tx-grad-rates-processed-to-curated-${Environment}
+      Description: Aggregate processed data into analytics-ready curated tables
+      Role: !Ref GlueETLRoleArn
+      Command:
+        Name: glueetl
+        ScriptLocation: !Sub s3://${DataLakeBucket}/glue-scripts/processed_to_curated.py
+        PythonVersion: '3'
+      GlueVersion: '4.0'
+      WorkerType: G.1X
+      NumberOfWorkers: 2
+      Timeout: 60
+      DefaultArguments:
+        '--job-language': python
+        '--enable-metrics': ''
+        '--enable-continuous-cloudwatch-log': 'true'
+        '--TempDir': !Sub s3://${DataLakeBucket}/glue-temp/
+        '--DATA_LAKE_BUCKET': !Ref DataLakeBucket
+        '--GLUE_DATABASE': tx_graduation_rates_db
+      Tags:
+        Project: tx-grad-rates
+
+  # Trigger chain: raw-to-processed completes -> run processed-to-curated
+  ProcessedToCuratedTrigger:
+    Type: AWS::Glue::Trigger
+    Properties:
+      Name: !Sub tx-grad-rates-chain-trigger-${Environment}
+      Type: CONDITIONAL
+      StartOnCreation: true
+      Actions:
+        - JobName: !Ref ProcessedToCuratedJob
+      Predicate:
+        Logical: ANY
+        Conditions:
+          - JobName: !Ref RawToProcessedJob
+            State: SUCCEEDED
+            LogicalOperator: EQUALS
+
+Outputs:
+  GlueDatabaseName:
+    Value: !Ref GlueDatabase
+  RawToProcessedJobName:
+    Value: !Ref RawToProcessedJob
+  ProcessedToCuratedJobName:
+    Value: !Ref ProcessedToCuratedJob
+  RawCrawlerName:
+    Value: !Ref RawZoneCrawler
+  ProcessedCrawlerName:
+    Value: !Ref ProcessedZoneCrawler
+  CuratedCrawlerName:
+    Value: !Ref CuratedZoneCrawler

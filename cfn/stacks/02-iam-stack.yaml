@@ -1,0 +1,202 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Texas Grad Rates - IAM Roles and Policies
+
+Parameters:
+  DataLakeBucket:
+    Type: String
+  KMSKeyArn:
+    Type: String
+  Environment:
+    Type: String
+
+Resources:
+  LambdaBasePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub tx-grad-rates-lambda-base-${Environment}
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+            Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/tx-grad-rates-*
+
+  GlueS3Policy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub tx-grad-rates-glue-s3-${Environment}
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:ListBucket
+            Resource:
+              - !Sub arn:aws:s3:::${DataLakeBucket}
+              - !Sub arn:aws:s3:::${DataLakeBucket}/raw/*
+              - !Sub arn:aws:s3:::${DataLakeBucket}/processed/*
+              - !Sub arn:aws:s3:::${DataLakeBucket}/curated/*
+          - Effect: Allow
+            Action:
+              - s3:PutObject
+              - s3:DeleteObject
+            Resource:
+              - !Sub arn:aws:s3:::${DataLakeBucket}/processed/*
+              - !Sub arn:aws:s3:::${DataLakeBucket}/curated/*
+              - !Sub arn:aws:s3:::${DataLakeBucket}/glue-temp/*
+              - !Sub arn:aws:s3:::${DataLakeBucket}/glue-scripts/*
+          - Effect: Allow
+            Action:
+              - kms:GenerateDataKey
+              - kms:Decrypt
+            Resource: !Ref KMSKeyArn
+          - Effect: Allow
+            Action:
+              - glue:GetTable
+              - glue:UpdateTable
+              - glue:CreateTable
+              - glue:GetDatabase
+              - glue:GetPartition
+              - glue:UpdatePartition
+              - glue:CreatePartition
+              - glue:BatchCreatePartition
+            Resource:
+              - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog
+              - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:database/tx_graduation_rates_db
+              - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:table/tx_graduation_rates_db/*
+          - Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+            Resource: !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws-glue/*
+          - Effect: Allow
+            Action:
+              - cloudwatch:PutMetricData
+            Resource: '*'
+
+  LambdaExtractorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub tx-grad-rates-lambda-extractor-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Ref LambdaBasePolicy
+      Policies:
+        - PolicyName: S3RawWrite
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:PutObjectTagging
+                Resource: !Sub arn:aws:s3:::${DataLakeBucket}/raw/*
+              - Effect: Allow
+                Action:
+                  - kms:GenerateDataKey
+                  - kms:Decrypt
+                Resource: !Ref KMSKeyArn
+              - Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:tx-grad-rates-alerts-${Environment}
+
+  LambdaOrchestratorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub tx-grad-rates-lambda-orchestrator-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Ref LambdaBasePolicy
+      Policies:
+        - PolicyName: GlueOrchestration
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - glue:StartJobRun
+                  - glue:GetJobRun
+                  - glue:GetJobRuns
+                  - glue:StartCrawler
+                  - glue:GetCrawler
+                Resource:
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:job/tx-grad-rates-*
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:crawler/tx-grad-rates-*
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:HeadObject
+                Resource: !Sub arn:aws:s3:::${DataLakeBucket}/raw/*
+
+  GlueETLRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub tx-grad-rates-glue-etl-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Ref GlueS3Policy
+        - arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole
+
+  GlueCrawlerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub tx-grad-rates-glue-crawler-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole
+      Policies:
+        - PolicyName: CrawlerS3Access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub arn:aws:s3:::${DataLakeBucket}
+                  - !Sub arn:aws:s3:::${DataLakeBucket}/*
+              - Effect: Allow
+                Action:
+                  - kms:Decrypt
+                Resource: !Ref KMSKeyArn
+
+Outputs:
+  LambdaExtractorRoleArn:
+    Value: !GetAtt LambdaExtractorRole.Arn
+  LambdaOrchestratorRoleArn:
+    Value: !GetAtt LambdaOrchestratorRole.Arn
+  GlueETLRoleArn:
+    Value: !GetAtt GlueETLRole.Arn
+  GlueCrawlerRoleArn:
+    Value: !GetAtt GlueCrawlerRole.Arn

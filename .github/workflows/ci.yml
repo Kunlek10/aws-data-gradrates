@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  lint-and-test:
+    name: Lint & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          pip install cfn-lint pytest moto[s3,sns,glue] boto3 requests openpyxl
+
+      - name: cfn-lint CloudFormation templates
+        run: cfn-lint cfn/**/*.yaml --include-checks W
+
+      - name: Validate Glue scripts compile
+        run: |
+          python -m py_compile glue/jobs/raw_to_processed.py
+          python -m py_compile glue/jobs/processed_to_curated.py
+
+      - name: Validate Lambda scripts compile
+        run: |
+          python -m py_compile lambda/extractor/handler.py
+          python -m py_compile lambda/extractor/tea_client.py
+          python -m py_compile lambda/orchestrator/handler.py
+
+      - name: Run unit tests
+        run: pytest tests/unit/ -v --tb=short
+
+      - name: Validate column_mappings.json
+        run: python -c "import json; json.load(open('glue/configs/column_mappings.json'))"

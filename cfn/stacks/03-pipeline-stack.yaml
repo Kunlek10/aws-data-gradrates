@@ -1,0 +1,192 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Texas Grad Rates - Lambda Pipeline, EventBridge, SNS, CloudWatch
+
+Parameters:
+  DataLakeBucket:
+    Type: String
+  LambdaExtractorRoleArn:
+    Type: String
+  LambdaOrchestratorRoleArn:
+    Type: String
+  ArtifactsBucket:
+    Type: String
+  NotificationEmail:
+    Type: String
+  Environment:
+    Type: String
+
+Resources:
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub tx-grad-rates-alerts-${Environment}
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref NotificationEmail
+
+  ExtractorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/tx-grad-rates-extractor-${Environment}
+      RetentionInDays: 90
+
+  OrchestratorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/tx-grad-rates-orchestrator-${Environment}
+      RetentionInDays: 90
+
+  RequestsLayer:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      LayerName: !Sub tx-grad-rates-requests-layer-${Environment}
+      Description: requests, openpyxl, pandas for TEA data extraction
+      Content:
+        S3Bucket: !Ref ArtifactsBucket
+        S3Key: lambda/layers/requests-layer.zip
+      CompatibleRuntimes:
+        - python3.12
+
+  TeaExtractorLambda:
+    Type: AWS::Lambda::Function
+    DependsOn: ExtractorLogGroup
+    Properties:
+      FunctionName: !Sub tx-grad-rates-extractor-${Environment}
+      Runtime: python3.12
+      Handler: handler.lambda_handler
+      Role: !Ref LambdaExtractorRoleArn
+      Code:
+        S3Bucket: !Ref ArtifactsBucket
+        S3Key: lambda/extractor/extractor.zip
+      Layers:
+        - !Ref RequestsLayer
+      MemorySize: 512
+      Timeout: 300
+      Environment:
+        Variables:
+          DATA_LAKE_BUCKET: !Ref DataLakeBucket
+          ALERT_TOPIC_ARN: !Ref AlertTopic
+          LOG_LEVEL: INFO
+      Tags:
+        - Key: Project
+          Value: tx-grad-rates
+
+  GlueOrchestratorLambda:
+    Type: AWS::Lambda::Function
+    DependsOn: OrchestratorLogGroup
+    Properties:
+      FunctionName: !Sub tx-grad-rates-orchestrator-${Environment}
+      Runtime: python3.12
+      Handler: handler.lambda_handler
+      Role: !Ref LambdaOrchestratorRoleArn
+      Code:
+        S3Bucket: !Ref ArtifactsBucket
+        S3Key: lambda/orchestrator/orchestrator.zip
+      MemorySize: 128
+      Timeout: 60
+      Environment:
+        Variables:
+          DATA_LAKE_BUCKET: !Ref DataLakeBucket
+          RAW_TO_PROCESSED_JOB: !Sub tx-grad-rates-raw-to-processed-${Environment}
+          LOG_LEVEL: INFO
+      Tags:
+        - Key: Project
+          Value: tx-grad-rates
+
+  # Annual extraction trigger - September 1st (TEA typically publishes in Aug/Sep)
+  AnnualExtractionRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub tx-grad-rates-annual-extract-${Environment}
+      Description: Trigger TEA data extraction annually on September 1st
+      ScheduleExpression: cron(0 9 1 9 ? *)
+      State: ENABLED
+      Targets:
+        - Id: TeaExtractorTarget
+          Arn: !GetAtt TeaExtractorLambda.Arn
+
+  AnnualExtractionPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref TeaExtractorLambda
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt AnnualExtractionRule.Arn
+
+  # S3 EventBridge rule: trigger orchestrator on new raw files
+  S3RawObjectRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub tx-grad-rates-s3-raw-trigger-${Environment}
+      Description: Trigger Glue orchestrator when new files land in raw zone
+      EventPattern:
+        source:
+          - aws.s3
+        detail-type:
+          - Object Created
+        detail:
+          bucket:
+            name:
+              - !Ref DataLakeBucket
+          object:
+            key:
+              - prefix: raw/tea_raw/
+      State: ENABLED
+      Targets:
+        - Id: OrchestratorTarget
+          Arn: !GetAtt GlueOrchestratorLambda.Arn
+
+  S3RawObjectPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref GlueOrchestratorLambda
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt S3RawObjectRule.Arn
+
+  # CloudWatch Alarms
+  ExtractorErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub tx-grad-rates-extractor-errors-${Environment}
+      AlarmDescription: Lambda extractor error rate too high
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref TeaExtractorLambda
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions:
+        - !Ref AlertTopic
+      TreatMissingData: notBreaching
+
+  OrchestratorErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub tx-grad-rates-orchestrator-errors-${Environment}
+      AlarmDescription: Glue orchestrator Lambda error rate
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref GlueOrchestratorLambda
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions:
+        - !Ref AlertTopic
+      TreatMissingData: notBreaching
+
+Outputs:
+  ExtractorLambdaArn:
+    Value: !GetAtt TeaExtractorLambda.Arn
+  OrchestratorLambdaArn:
+    Value: !GetAtt GlueOrchestratorLambda.Arn
+  AlertTopicArn:
+    Value: !Ref AlertTopic

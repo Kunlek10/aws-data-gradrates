@@ -1,0 +1,79 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Texas Public School Graduation Rates - Root Stack
+
+Parameters:
+  Environment:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+  ArtifactsBucket:
+    Type: String
+    Description: S3 bucket containing nested stack templates and Lambda packages
+  NotificationEmail:
+    Type: String
+    Description: Email address for pipeline failure alerts
+
+Resources:
+  StorageStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: !Sub https://s3.amazonaws.com/${ArtifactsBucket}/cfn/stacks/01-storage-stack.yaml
+      Parameters:
+        Environment: !Ref Environment
+      Tags:
+        - Key: Project
+          Value: tx-grad-rates
+        - Key: Environment
+          Value: !Ref Environment
+
+  IAMStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: StorageStack
+    Properties:
+      TemplateURL: !Sub https://s3.amazonaws.com/${ArtifactsBucket}/cfn/stacks/02-iam-stack.yaml
+      Parameters:
+        DataLakeBucket: !GetAtt StorageStack.Outputs.DataLakeBucketName
+        KMSKeyArn: !GetAtt StorageStack.Outputs.KMSKeyArn
+        Environment: !Ref Environment
+
+  PipelineStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: IAMStack
+    Properties:
+      TemplateURL: !Sub https://s3.amazonaws.com/${ArtifactsBucket}/cfn/stacks/03-pipeline-stack.yaml
+      Parameters:
+        DataLakeBucket: !GetAtt StorageStack.Outputs.DataLakeBucketName
+        LambdaExtractorRoleArn: !GetAtt IAMStack.Outputs.LambdaExtractorRoleArn
+        LambdaOrchestratorRoleArn: !GetAtt IAMStack.Outputs.LambdaOrchestratorRoleArn
+        ArtifactsBucket: !Ref ArtifactsBucket
+        NotificationEmail: !Ref NotificationEmail
+        Environment: !Ref Environment
+
+  GlueStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: IAMStack
+    Properties:
+      TemplateURL: !Sub https://s3.amazonaws.com/${ArtifactsBucket}/cfn/stacks/04-glue-stack.yaml
+      Parameters:
+        DataLakeBucket: !GetAtt StorageStack.Outputs.DataLakeBucketName
+        GlueETLRoleArn: !GetAtt IAMStack.Outputs.GlueETLRoleArn
+        GlueCrawlerRoleArn: !GetAtt IAMStack.Outputs.GlueCrawlerRoleArn
+        Environment: !Ref Environment
+
+  AthenaStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: GlueStack
+    Properties:
+      TemplateURL: !Sub https://s3.amazonaws.com/${ArtifactsBucket}/cfn/stacks/05-athena-stack.yaml
+      Parameters:
+        DataLakeBucket: !GetAtt StorageStack.Outputs.DataLakeBucketName
+        KMSKeyArn: !GetAtt StorageStack.Outputs.KMSKeyArn
+        Environment: !Ref Environment
+
+Outputs:
+  DataLakeBucket:
+    Value: !GetAtt StorageStack.Outputs.DataLakeBucketName
+  GlueDatabase:
+    Value: !GetAtt GlueStack.Outputs.GlueDatabaseName
+  AthenaWorkgroup:
+    Value: !GetAtt AthenaStack.Outputs.WorkgroupName

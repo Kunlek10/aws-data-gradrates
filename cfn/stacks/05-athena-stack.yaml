@@ -1,0 +1,134 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Texas Grad Rates - Athena Workgroup and Named Queries
+
+Parameters:
+  DataLakeBucket:
+    Type: String
+  KMSKeyArn:
+    Type: String
+  Environment:
+    Type: String
+
+Resources:
+  AthenaWorkgroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: !Sub tx-grad-rates-wg-${Environment}
+      Description: Workgroup for Texas graduation rates analytics queries
+      State: ENABLED
+      WorkGroupConfiguration:
+        ResultConfiguration:
+          OutputLocation: !Sub s3://${DataLakeBucket}/athena-results/
+          EncryptionConfiguration:
+            EncryptionOption: SSE_KMS
+            KmsKey: !Ref KMSKeyArn
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        BytesScannedCutoffPerQuery: 1073741824  # 1 GB cost guardrail
+        RequesterPaysEnabled: false
+        ResultConfigurationUpdates:
+          RemoveOutputLocation: false
+
+  StatewideGradTrendsQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: statewide-grad-trends-2020-2025
+      Description: Average statewide graduation rates by year and demographic group
+      Database: tx_graduation_rates_db
+      WorkGroup: !Ref AthenaWorkgroup
+      QueryString: |
+        SELECT
+            year,
+            ROUND(AVG(grad_rate_total), 2)  AS avg_state_grad_rate,
+            ROUND(AVG(grad_rate_afam), 2)   AS avg_african_american,
+            ROUND(AVG(grad_rate_hisp), 2)   AS avg_hispanic,
+            ROUND(AVG(grad_rate_white), 2)  AS avg_white,
+            ROUND(AVG(grad_rate_econ), 2)   AS avg_economically_disadvantaged,
+            ROUND(AVG(grad_rate_el), 2)     AS avg_english_learner,
+            COUNT(DISTINCT district_id)     AS districts_reporting
+        FROM tx_graduation_rates_db.curated_grad_by_district
+        WHERE grad_rate_total IS NOT NULL
+        GROUP BY year
+        ORDER BY year
+
+  DistrictComparisonQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: district-comparison-latest-year
+      Description: District-level graduation rates for the latest available year
+      Database: tx_graduation_rates_db
+      WorkGroup: !Ref AthenaWorkgroup
+      QueryString: |
+        SELECT
+            district_id,
+            district_name,
+            county_name,
+            region_number,
+            ROUND(grad_rate_total, 2)  AS grad_rate_total,
+            ROUND(grad_rate_hisp, 2)   AS grad_rate_hispanic,
+            ROUND(grad_rate_afam, 2)   AS grad_rate_african_american,
+            ROUND(grad_rate_white, 2)  AS grad_rate_white,
+            ROUND(grad_rate_econ, 2)   AS grad_rate_econ_disadvantaged,
+            cohort_size
+        FROM tx_graduation_rates_db.curated_grad_by_district
+        WHERE year = (SELECT MAX(year) FROM tx_graduation_rates_db.curated_grad_by_district)
+          AND cohort_size >= 25
+        ORDER BY grad_rate_total DESC
+
+  DemographicBreakdownQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: demographic-breakdown-by-year
+      Description: Graduation rates aggregated by demographic group and year
+      Database: tx_graduation_rates_db
+      WorkGroup: !Ref AthenaWorkgroup
+      QueryString: |
+        SELECT
+            year,
+            demographic_group,
+            ROUND(AVG(grad_rate), 2)    AS avg_grad_rate,
+            ROUND(MIN(grad_rate), 2)    AS min_grad_rate,
+            ROUND(MAX(grad_rate), 2)    AS max_grad_rate,
+            SUM(cohort_count)           AS total_cohort
+        FROM tx_graduation_rates_db.curated_demographic_summary
+        GROUP BY year, demographic_group
+        ORDER BY year, demographic_group
+
+  YearOverYearDeltaQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: yoy-delta-latest-two-years
+      Description: Year-over-year graduation rate change per district for the two most recent years
+      Database: tx_graduation_rates_db
+      WorkGroup: !Ref AthenaWorkgroup
+      QueryString: |
+        WITH ranked_years AS (
+            SELECT DISTINCT year,
+                   RANK() OVER (ORDER BY year DESC) AS yr_rank
+            FROM tx_graduation_rates_db.curated_grad_by_district
+        ),
+        latest AS (SELECT year FROM ranked_years WHERE yr_rank = 1),
+        prior  AS (SELECT year FROM ranked_years WHERE yr_rank = 2)
+        SELECT
+            curr.district_id,
+            curr.district_name,
+            curr.region_number,
+            curr.year                              AS current_year,
+            ROUND(curr.grad_rate_total, 2)         AS current_rate,
+            prev.year                              AS prior_year,
+            ROUND(prev.grad_rate_total, 2)         AS prior_rate,
+            ROUND(curr.grad_rate_total - prev.grad_rate_total, 2) AS yoy_change
+        FROM tx_graduation_rates_db.curated_grad_by_district curr
+        JOIN tx_graduation_rates_db.curated_grad_by_district prev
+          ON curr.district_id = prev.district_id
+         AND curr.year = (SELECT year FROM latest)
+         AND prev.year = (SELECT year FROM prior)
+        ORDER BY yoy_change DESC
+
+Outputs:
+  WorkgroupName:
+    Value: !Ref AthenaWorkgroup
+  StatewideQueryId:
+    Value: !Ref StatewideGradTrendsQuery
+  DistrictQueryId:
+    Value: !Ref DistrictComparisonQuery
